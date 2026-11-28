@@ -94,12 +94,12 @@ Usage: $0 import <url> [name] [force]
           name    target file name inside the work directory; the target is
                   replaced
 
-  update  name    existing profile whose "proxies" section should be refreshed
-                  from the subscription. Everything else (proxy-groups, rules,
-                  dns, manual edits) stays local: it is the authoritative
-                  version. When the profile is bound to a template (see below)
-                  proxy-groups / rules / rule-providers are rewritten from that
-                  template first.
+  update  name    existing profile to refresh from the subscription. Only
+                  proxies are taken from the remote. proxy-groups / rules come
+                  from the bound template if there is one (see below), otherwise
+                  they are replaced by the subscription's own groups/rules;
+                  in both cases the per-profile override is applied last.
+                  dns / sniffer and other sections stay local.
           url     subscription URL; when omitted the URL recorded for that
                   profile (see <workdir>/sources) is used
 
@@ -166,6 +166,32 @@ die() {
 	exit 1
 }
 
+# 取文件权限位 (八进制, 如 600)。busybox 25.12 默认 applet 没有 stat
+# (真机 "ash: stat: not found"), 所以优先 stat、回退 ls -l 解析权限串,
+# 不能只靠 stat 2>/dev/null —— 那会静默返回空串让 chmod 整个失效。
+file_mode() {
+	local p="$1" m=""
+	if command -v stat >/dev/null 2>&1; then
+		m=$(stat -c '%a' "$p" 2>/dev/null)
+	fi
+	if [ -z "$m" ]; then
+		m=$(ls -l "$p" 2>/dev/null | awk '
+			{
+				v = 0; s = substr($1, 2, 9)
+				for (i = 1; i <= 9; i++) {
+					c = substr(s, i, 1)
+					if (c == "r" || c == "w" || c == "x") {
+						g = int((i - 1) / 3)
+						b = (c == "r" ? 4 : (c == "w" ? 2 : 1))
+						v += b * (8 ^ (2 - g))
+					}
+				}
+				printf "%o\n", v
+			}')
+	fi
+	printf '%s' "$m"
+}
+
 # Resolve workdir/conffile exactly like /etc/init.d/mihomo does.
 load_config() {
 	WORKDIR="/etc/mihomo"
@@ -196,6 +222,7 @@ template_bound() {
 # Derive a usable file name from a URL: drop query/fragment, keep the last
 # path component, so ".../sub?token=abc" becomes "sub.yaml".
 name_from_url() {
+	local name
 	name=$(printf '%s' "$1" | sed -e 's/[?#].*$//' -e 's#.*/##')
 	name="${name%.yaml}"
 	name="${name%.yml}"
@@ -872,7 +899,7 @@ do_template_bind() {
 # 应用模版: 对现有 profile 立即执行一次转换 (不动 proxies, 订阅链接不重拉)
 do_template_apply() {
 	local name="$1" tplid="$2"
-	local target tpl cand chk n1 n2 stage mode before after
+	local target cand
 
 	[ -n "$name" ] || die "template apply 需要目标配置文件名"
 	[ -n "$tplid" ] || die "template apply 需要模版 id"
@@ -884,11 +911,7 @@ do_template_apply() {
 	[ -f "$target" ] || die "目标配置不存在: $target"
 
 	cand="/tmp/mihomo-tpl.$$.cand"
-	chk="/tmp/mihomo-tpl.$$.check"
-	n1="/tmp/mihomo-tpl.$$.cmp.new"
-	n2="/tmp/mihomo-tpl.$$.cmp.old"
-	stage="/tmp/mihomo-tpl.$$.stage"
-	TMPFILES="$TMPFILES $cand $chk $n1 $n2 $stage"
+	TMPFILES="$TMPFILES $cand"
 
 	cp -f "$target" "$cand" || die "无法读取目标配置: $target"
 
@@ -908,12 +931,31 @@ do_template_apply() {
 	fi
 	echo
 
+	commit_profile "$cand" "$target" "应用模版失败" \
+		"模版转换结果与当前内容一致, 没有需要改动的地方。" \
+		"模版配置已生效。"
+}
+
+# 公共落盘链路: 候选文件 → 归一化对比 → mihomo -t → 原子替换 → 按需重启。
+# template apply 与 override apply 共用, 差异只在文案 (由参数传入)。
+#   $1=候选文件 $2=目标文件 $3=失败前缀 $4=unchanged 文案 $5=重启成功文案
+# 输出机器可读 RESULT: unchanged|applied|applied-restarted|restart-failed。
+commit_profile() {
+	local cand="$1" target="$2" label="$3" unchanged_msg="$4" success_msg="$5"
+	local chk n1 n2 stage mode before after rc
+
+	chk="/tmp/mihomo-commit.$$.check"
+	n1="/tmp/mihomo-commit.$$.cmp.new"
+	n2="/tmp/mihomo-commit.$$.cmp.old"
+	stage="/tmp/mihomo-commit.$$.stage"
+	TMPFILES="$TMPFILES $chk $n1 $n2 $stage"
+
 	before=$(wc -c < "$target" | tr -d ' ')
 	normalize_file "$cand" > "$n1"
 	normalize_file "$target" > "$n2"
 
 	if cmp -s "$n1" "$n2"; then
-		echo "模版转换结果与当前内容一致, 没有需要改动的地方。"
+		echo "$unchanged_msg"
 		echo "RESULT: unchanged"
 		return 0
 	fi
@@ -928,17 +970,17 @@ do_template_apply() {
 		echo "-- 失败原因提示 --"
 		check_hint "$chk"
 		echo
-		die "应用模版失败: 转换结果未通过 mihomo -t 校验 (退出码 $rc), 未修改 $target"
+		die "$label: 结果未通过 mihomo -t 校验 (退出码 $rc), 未修改 $target"
 	fi
 
 	echo "== 写入 =="
-	cp -f "$cand" "$stage" || die "应用模版失败: 写入暂存文件失败 ($stage)"
+	cp -f "$cand" "$stage" || die "$label: 写入暂存文件失败 ($stage)"
 
-	mode=$(stat -c '%a' "$target" 2>/dev/null)
+	mode=$(file_mode "$target")
 	[ -n "$mode" ] && chmod "$mode" "$stage" 2>/dev/null
 
 	if ! mv -f "$stage" "$target"; then
-		die "应用模版失败: 替换 $target 失败"
+		die "$label: 替换 $target 失败"
 	fi
 
 	after=$(wc -c < "$target" | tr -d ' ')
@@ -959,7 +1001,7 @@ do_template_apply() {
 
 	echo "== 重启 =="
 	if "$INITD" restart; then
-		echo "已重启 mihomo 服务, 模版配置已生效。"
+		echo "已重启 mihomo 服务, $success_msg"
 		echo "RESULT: applied-restarted"
 	else
 		echo "错误: 配置已应用, 但 mihomo 服务重启失败 (详见上面的输出与系统日志)" >&2
@@ -973,7 +1015,7 @@ do_template_apply() {
 # 订阅配置在「更新订阅」时也会自动应用覆写, 无需单独执行。
 do_override_apply() {
 	local name="$1"
-	local target cand chk n1 n2 stage before after
+	local target cand
 
 	[ -n "$name" ] || die "override-apply 需要目标配置文件名"
 	normalize_name "$name"
@@ -985,11 +1027,7 @@ do_override_apply() {
 		|| die "没有覆写文件: $WORKDIR/overrides/$name.yaml (先在页面编辑并保存覆写)"
 
 	cand="/tmp/mihomo-ovap.$$.cand"
-	chk="/tmp/mihomo-ovap.$$.check"
-	n1="/tmp/mihomo-ovap.$$.cmp.new"
-	n2="/tmp/mihomo-ovap.$$.cmp.old"
-	stage="/tmp/mihomo-ovap.$$.stage"
-	TMPFILES="$TMPFILES $cand $chk $n1 $n2 $stage"
+	TMPFILES="$TMPFILES $cand"
 
 	cp -f "$target" "$cand" || die "无法读取目标配置: $target"
 
@@ -1000,64 +1038,9 @@ do_override_apply() {
 	echo "$OV_NOTE"
 	echo
 
-	before=$(wc -c < "$target" | tr -d ' ')
-	normalize_file "$cand" > "$n1"
-	normalize_file "$target" > "$n2"
-
-	if cmp -s "$n1" "$n2"; then
-		echo "覆写结果与当前内容一致, 没有需要改动的地方。"
-		echo "RESULT: unchanged"
-		return 0
-	fi
-
-	echo "== 校验 (mihomo -t) =="
-	check_file "$cand" > "$chk" 2>&1
-	rc=$?
-	cat "$chk"
-	echo
-
-	if [ "$rc" -ne 0 ]; then
-		echo "-- 失败原因提示 --"
-		check_hint "$chk"
-		echo
-		die "应用覆写失败: 结果未通过 mihomo -t 校验 (退出码 $rc), 未修改 $target"
-	fi
-
-	echo "== 写入 =="
-	cp -f "$cand" "$stage" || die "应用覆写失败: 写入暂存文件失败 ($stage)"
-
-	mode=$(stat -c '%a' "$target" 2>/dev/null)
-	[ -n "$mode" ] && chmod "$mode" "$stage" 2>/dev/null
-
-	if ! mv -f "$stage" "$target"; then
-		die "应用覆写失败: 替换 $target 失败"
-	fi
-
-	after=$(wc -c < "$target" | tr -d ' ')
-	echo "已应用: $target ($before -> $after 字节)"
-	echo
-
-	if [ "$target" != "$CONFFILE" ]; then
-		echo "当前生效的配置是 $CONFFILE, 本次改的不是它, 因此不重启服务。"
-		echo "RESULT: applied"
-		return 0
-	fi
-
-	if [ ! -x "$INITD" ] || ! "$INITD" running >/dev/null 2>&1; then
-		echo "mihomo 服务未运行, 未执行重启 (下次启动时使用新配置)。"
-		echo "RESULT: applied"
-		return 0
-	fi
-
-	echo "== 重启 =="
-	if "$INITD" restart; then
-		echo "已重启 mihomo 服务, 覆写已生效。"
-		echo "RESULT: applied-restarted"
-	else
-		echo "错误: 配置已应用, 但 mihomo 服务重启失败 (详见上面的输出与系统日志)" >&2
-		echo "RESULT: restart-failed"
-		exit 1
-	fi
+	commit_profile "$cand" "$target" "应用覆写失败" \
+		"覆写结果与当前内容一致, 没有需要改动的地方。" \
+		"覆写已生效。"
 }
 
 # 应用 per-profile 覆写 (Clash Verge 的 Merge 语义)。覆写文件:
@@ -1124,13 +1107,24 @@ apply_override() {  # $1=候选文件 (原地改) $2=profile 名
 		from="${r%% *}"
 		to="${r##* }"
 
-		# 目标块首个 "- " 行的缩进: 覆写条目整体平移到这个缩进
+		# 目标块首个 "- " 行的缩进: 覆写条目整体平移到这个缩进。
+		# 空块 (rules: [] / 只有注释) 没有 "- " 行, 此时退回覆写片段自身的
+		# 条目缩进 —— 否则 t 为空、条目按 0 缩进插入, 与键行同级会让
+		# mihomo -t 解析失败。
 		tindent=$(sed -n "${from},${to}p" "$file" | awk '
 			/^[[:space:]]*-[[:space:]]/ {
 				s = $0; n = 0
 				while (substr(s, 1, 1) == " ") { n++; s = substr(s, 2) }
 				print n; exit
 			}')
+		if [ -z "$tindent" ]; then
+			tindent=$(awk '
+				/^[[:space:]]*-[[:space:]]/ {
+					s = $0; n = 0
+					while (substr(s, 1, 1) == " ") { n++; s = substr(s, 2) }
+					print n; exit
+				}' "$tmp")
+		fi
 
 		# 覆写条目的"先删后插" (位置移动语义):
 		#   旧实现按内容判重 —— 条目只要已在目标块里就 skip。于是把
@@ -1220,8 +1214,10 @@ do_override_save() {
 
 	# 覆写内容只在暂存副本上校验, 原子落位后才碰工作目录
 	stage="/tmp/mihomo-override.$$.yaml"
-	TMPFILES="$TMPFILES $stage"
 	[ -f "$src" ] || die "暂存文件不存在: $src"
+	# 页面分块写来的暂存也要清理 (与 do_install 的 rm -f "$src" 同一目的):
+	# 纳入 TMPFILES 由 EXIT trap 统一删, 空覆写/saved/异常各路径都覆盖到。
+	TMPFILES="$TMPFILES $stage $src"
 	cp -f "$src" "$stage" || die "无法读取暂存文件: $src"
 
 	# 空覆写 = 停用
@@ -1691,7 +1687,7 @@ do_update() {
 
 	cp -f "$cur" "$stage" || die "更新 $name 失败: 写入暂存文件失败 ($stage)"
 
-	mode=$(stat -c '%a' "$target" 2>/dev/null)
+	mode=$(file_mode "$target")
 	[ -n "$mode" ] && chmod "$mode" "$stage" 2>/dev/null
 
 	if ! mv -f "$stage" "$target"; then

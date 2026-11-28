@@ -43,6 +43,10 @@ LOG_TAG="mihomo-restart"
 # 避免重启打断更新刚完成的生效流程。
 DEFAULT_SCHEDULE="23 5 * * *"
 
+# 定时任务公共函数 (validate_schedule / strip_block / write_crontab /
+# managed_line / uci_save_settings); 本脚本只保留有差异的 cron_reload。
+[ -s /usr/share/mihomo/cron-common.sh ] && . /usr/share/mihomo/cron-common.sh
+
 die() {
 	echo "错误: $*" >&2
 	exit 1
@@ -52,54 +56,10 @@ die() {
 
 # cron 时间字段: 只允许 0-9 * / , - 与空格, 且必须 5 段。
 # 页面上的 validSchedule() 用同一条规则 (/^[0-9*/, -]+$/ + 5 段) 先行拦一次。
-validate_schedule() {
-	local sched="$1"
-
-	printf '%s' "$sched" | grep -qE '^[0-9*/, -]+$' \
-		|| die "非法的执行时间 '$sched' (只允许 0-9 空格 * / , -)"
-
-	# 数段数必须临时关掉通配展开: 值里几乎一定含 '*', 而 "$sched" 一旦不加引号
-	# 就会被当成通配符展开成当前目录下的文件名 (段数于是变成几十上百, 校验必然失败)。
-	set -f
-	# shellcheck disable=SC2086
-	set -- $sched
-	set +f
-
-	[ $# -eq 5 ] || die "非法的执行时间 '$sched' (需要 5 段: 分 时 日 月 周)"
-}
 
 # ---- crontab 读写 (只动托管块) ----
 
-strip_block() {
-	[ -f "$CRONTAB" ] || return 0
 
-	awk -v b="$BEGIN" -v e="$END" '
-		$0 == b { skip = 1; next }
-		$0 == e { skip = 0; next }
-		!skip   { print }
-	' "$CRONTAB"
-}
-
-write_crontab() {
-	# $1 = 托管块里的那行命令; 空字符串表示不写块
-	local t="$CRONTAB.$$" line="$1"
-
-	mkdir -p "$(dirname "$CRONTAB")" || die "无法创建 $(dirname "$CRONTAB")"
-
-	strip_block > "$t" || { rm -f "$t"; die "读取 $CRONTAB 失败"; }
-
-	if [ -n "$line" ]; then
-		[ -s "$t" ] && printf '\n' >> "$t"
-		{
-			printf '%s\n' "$BEGIN"
-			printf '%s\n' "$line"
-			printf '%s\n' "$END"
-		} >> "$t"
-	fi
-
-	chmod 600 "$t"
-	mv -f "$t" "$CRONTAB" || { rm -f "$t"; die "替换 $CRONTAB 失败"; }
-}
 
 cron_reload() {
 	[ -x "$CRON_INIT" ] || die "系统里没有 cron 服务 ($CRON_INIT), 无法启用定时重启"
@@ -113,39 +73,9 @@ cron_reload() {
 	fi
 }
 
-managed_line() {
-	[ -f "$CRONTAB" ] || return 0
-
-	awk -v b="$BEGIN" -v e="$END" '
-		$0 == b { inblk = 1; next }
-		$0 == e { inblk = 0; next }
-		inblk && !/^#/ { print }
-	' "$CRONTAB"
-}
 
 # ---- uci 读写 (命令行 uci, 不经过 ubus, 因此不会触发服务 reload) ----
 
-uci_save_settings() {
-	# $1=enabled $2=schedule
-	local enabled="$1" schedule="$2"
-
-	command -v uci >/dev/null 2>&1 || die "系统里没有 uci 命令, 无法保存定时重启设置"
-
-	# 段不存在时先建出来, 这样 uci show 里能看到它, 也知道类型
-	uci -q get "mihomo.autorestart" >/dev/null 2>&1 \
-		|| uci -q set "mihomo.autorestart=autorestart" >/dev/null 2>&1 \
-		|| die "无法创建 uci 段 mihomo.autorestart"
-
-	uci -q set "mihomo.autorestart.enabled=$enabled"
-
-	if [ -n "$schedule" ]; then
-		uci -q set "mihomo.autorestart.schedule=$schedule"
-	else
-		uci -q delete "mihomo.autorestart.schedule" 2>/dev/null
-	fi
-
-	uci -q commit mihomo || die "写入 /etc/config/mihomo 失败"
-}
 
 # ---- 命令 ----
 
@@ -164,7 +94,7 @@ do_set() {
 		[ -n "$schedule" ] && validate_schedule "$schedule"
 	fi
 
-	uci_save_settings "$enabled" "$schedule"
+	uci_save_settings "autorestart" "autorestart" "定时重启" "$enabled" "$schedule" ""
 
 	# 写完 uci 立刻生效 (apply 自己会读回刚写的值)
 	do_apply

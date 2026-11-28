@@ -8,7 +8,7 @@ PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Leo Douglas <douglarek@gmail.com>
 
 PKG_VERSION:=1.1
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 
 LUCI_TITLE:=LuCI support for Mihomo
 # "+mihomo" is a hard dependency: building/installing luci-app-mihomo
@@ -23,7 +23,7 @@ LUCI_TITLE:=LuCI support for Mihomo
 #   - config.sh still falls back to wget, then uclient-fetch, so a system
 #     without curl keeps working for plain HTTP
 #
-# "+unzip" is for the external-ui installer (root/etc/mihomo/ui.sh): the
+# "+unzip" is for the external-ui installer (root/usr/share/mihomo/ui.sh): the
 # dashboard is shipped as a zip (metacubexd gh-pages). busybox usually has
 # the unzip applet disabled, and mihomo itself can only unzip the UI it
 # downloads on its own, so the package has to pull a real unzip.

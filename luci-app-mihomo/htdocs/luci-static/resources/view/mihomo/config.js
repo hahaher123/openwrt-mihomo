@@ -1090,8 +1090,6 @@ return view.extend({
 			return Promise.resolve();
 		}
 
-		var c = this.cfg();
-
 		// 收尾: 刷新顶部「现为 %s」与列表标记, 然后按需重启服务。
 		var finish = function() {
 			if (self.conffileInfo)
@@ -1287,12 +1285,69 @@ return view.extend({
 		};
 	},
 
-	// 与 autoupdate.sh 的 validate_schedule 保持一致, 先在页面上拦一次
+	// 与 autoupdate.sh / autorestart.sh 的 validate_schedule 保持一致, 先在页面上拦一次
 	validSchedule: function(s) {
 		if (!s || !/^[0-9*/, -]+$/.test(s))
 			return false;
 
 		return String(s).trim().split(/\s+/).length == 5;
+	},
+
+	// ---- 定时更新/定时重启共用泛型 ----
+	// 两者只差控件引用、uci 段名、预设频率表与文案; 表单回填/频率展开/
+	// 状态刷新/保存链路抽成泛型, 各入口保留原名薄包装 (harness 直接调用)。
+	syncScheduleFields: function(freqEl, cronEl) {
+		var custom = (freqEl.value == 'custom');
+		cronEl.style.display = custom ? 'inline-block' : 'none';
+		if (!custom)
+			cronEl.value = freqEl.value;
+		return Promise.resolve();
+	},
+
+	applyScheduleForm: function(els, schedules, s) {
+		var known = false;
+		els.enabled.checked = s.enabled;
+		for (var i = 0; i < schedules.length; i++) {
+			if (schedules[i][0] == s.schedule) {
+				els.freq.value = s.schedule;
+				known = true;
+				break;
+			}
+		}
+		if (!known) {
+			els.freq.value = 'custom';
+			els.cron.value = s.schedule;
+		}
+		return this.syncScheduleFields(els.freq, els.cron);
+	},
+
+	refreshScheduleStatus: function(bin, pre) {
+		var self = this;
+		return fs.exec(bin, [ 'status' ]).then(function(res) {
+			if (pre)
+				pre.textContent = joinOutput(res) || _('(无输出)');
+		}, function(e) {
+			if (pre)
+				pre.textContent = String(e.message || e);
+		});
+	},
+
+	// opts: { bin, schedule, label, enabled, scheduleValid, extraArgs, okMsg, offMsg, failMsg, errMsg }
+	saveSchedule: function(opts) {
+		var self = this;
+		this.setResult('info', opts.savingMsg, '', true);
+		return fs.exec(opts.bin, [ 'set', opts.enabled ? '1' : '0' ].concat(opts.extraArgs))
+			.then(function(res) {
+				var ok = (res && res.code == 0);
+				var out = joinOutput(res) || _('(无输出)');
+				self.setResult(ok ? 'ok' : 'err',
+					ok ? (opts.enabled ? opts.okMsg : opts.offMsg)
+					   : opts.failMsg.format(res ? res.code : '?'),
+					out);
+				return opts.refresh();
+			}, function(e) {
+				self.setResult('err', opts.errMsg, String(e.message || e));
+			});
 	},
 
 	// 目标下拉框与配置文件列表同源, 清单变化时同步刷新
@@ -1319,25 +1374,10 @@ return view.extend({
 	// 用 uci 里的值初始化表单 (在目标下拉框填充之后调用)
 	applyAutoSettings: function() {
 		var s = this.autoSettings();
-		var known = false;
-
-		this.autoEnabled.checked = s.enabled;
 		this.autoTarget.value = s.target;
-
-		for (var i = 0; i < AUTO_SCHEDULES.length; i++) {
-			if (AUTO_SCHEDULES[i][0] == s.schedule) {
-				this.autoFreq.value = s.schedule;
-				known = true;
-				break;
-			}
-		}
-
-		if (!known) {
-			this.autoFreq.value = 'custom';
-			this.autoCron.value = s.schedule;
-		}
-
-		this.autoScheduleSync();
+		this.applyScheduleForm({
+			enabled: this.autoEnabled, freq: this.autoFreq, cron: this.autoCron
+		}, AUTO_SCHEDULES, s);
 		this.refreshAutoSourceInfo();
 	},
 
@@ -1379,14 +1419,7 @@ return view.extend({
 
 	// 「更新频率」选到自定义时展开 cron 输入框, 否则把选中的表达式写进去
 	autoScheduleSync: function() {
-		var custom = (this.autoFreq.value == 'custom');
-
-		this.autoCron.style.display = custom ? 'inline-block' : 'none';
-
-		if (!custom)
-			this.autoCron.value = this.autoFreq.value;
-
-		return Promise.resolve();
+		return this.syncScheduleFields(this.autoFreq, this.autoCron);
 	},
 
 	handleAutoFreq: function(ev) {
@@ -1394,15 +1427,7 @@ return view.extend({
 	},
 
 	refreshAutoStatus: function() {
-		var self = this;
-
-		return fs.exec(AUTOUPDATE, [ 'status' ]).then(function(res) {
-			if (self.autoStatusPre)
-				self.autoStatusPre.textContent = joinOutput(res) || _('(无输出)');
-		}, function(e) {
-			if (self.autoStatusPre)
-				self.autoStatusPre.textContent = String(e.message || e);
-		});
+		return this.refreshScheduleStatus(AUTOUPDATE, this.autoStatusPre);
 	},
 
 	handleAutoStatus: function(ev) {
@@ -1441,22 +1466,14 @@ return view.extend({
 		// 写 uci 与落计划任务都由 autoupdate.sh 完成。刻意不走 rpcd 的 uci.apply:
 		// 那会发 config.change 事件, 使 mihomo 执行 reload (= stop + start),
 		// 只改一个定时设置不该重启代理。
-		this.setResult('info', _('正在保存定时设置…'), '', true);
-
-		return fs.exec(AUTOUPDATE, [ 'set', enabled ? '1' : '0', target, schedule ])
-			.then(function(res) {
-				var ok = (res && res.code == 0);
-				var out = joinOutput(res) || _('(无输出)');
-
-				self.setResult(ok ? 'ok' : 'err',
-					ok ? (enabled ? _('定时更新已启用') : _('定时更新已关闭'))
-					   : _('定时设置未保存 (退出码 %s)').format(res ? res.code : '?'),
-					out);
-
-				return self.refreshAutoStatus();
-			}, function(e) {
-				self.setResult('err', _('保存定时设置失败'), String(e.message || e));
-			});
+		return this.saveSchedule({
+			bin: AUTOUPDATE, enabled: enabled, extraArgs: [ target, schedule ],
+			savingMsg: _('正在保存定时设置…'),
+			okMsg: _('定时更新已启用'), offMsg: _('定时更新已关闭'),
+			failMsg: _('定时设置未保存 (退出码 %s)'),
+			errMsg: _('保存定时设置失败'),
+			refresh: function() { return self.refreshAutoStatus(); }
+		});
 	},
 
 	handleAutoRemove: function(ev) {
@@ -1479,39 +1496,14 @@ return view.extend({
 
 	// 用 uci 里的值初始化表单
 	applyRestartSettings: function() {
-		var s = this.restartSettings();
-		var known = false;
-
-		this.rsEnabled.checked = s.enabled;
-
-		for (var i = 0; i < RESTART_SCHEDULES.length; i++) {
-			if (RESTART_SCHEDULES[i][0] == s.schedule) {
-				this.rsFreq.value = s.schedule;
-				known = true;
-				break;
-			}
-		}
-
-		if (!known) {
-			this.rsFreq.value = 'custom';
-			this.rsCron.value = s.schedule;
-		}
-
-		this.restartScheduleSync();
-
-		return Promise.resolve();
+		return this.applyScheduleForm({
+			enabled: this.rsEnabled, freq: this.rsFreq, cron: this.rsCron
+		}, RESTART_SCHEDULES, this.restartSettings());
 	},
 
 	// 「重启频率」选到自定义时展开 cron 输入框, 否则把选中的表达式写进去
 	restartScheduleSync: function() {
-		var custom = (this.rsFreq.value == 'custom');
-
-		this.rsCron.style.display = custom ? 'inline-block' : 'none';
-
-		if (!custom)
-			this.rsCron.value = this.rsFreq.value;
-
-		return Promise.resolve();
+		return this.syncScheduleFields(this.rsFreq, this.rsCron);
 	},
 
 	handleRestartFreq: function(ev) {
@@ -1519,15 +1511,7 @@ return view.extend({
 	},
 
 	refreshRestartStatus: function() {
-		var self = this;
-
-		return fs.exec(AUTORESTART, [ 'status' ]).then(function(res) {
-			if (self.rsStatusPre)
-				self.rsStatusPre.textContent = joinOutput(res) || _('(无输出)');
-		}, function(e) {
-			if (self.rsStatusPre)
-				self.rsStatusPre.textContent = String(e.message || e);
-		});
+		return this.refreshScheduleStatus(AUTORESTART, this.rsStatusPre);
 	},
 
 	handleRestartStatus: function(ev) {
@@ -1549,22 +1533,14 @@ return view.extend({
 
 		// 同定时更新: 写 uci 与落计划任务都由 autorestart.sh 完成, 不走 rpcd 的
 		// uci.apply, 避免只改一个定时设置就把代理重启一次。
-		this.setResult('info', _('正在保存定时重启设置…'), '', true);
-
-		return fs.exec(AUTORESTART, [ 'set', enabled ? '1' : '0', schedule ])
-			.then(function(res) {
-				var ok = (res && res.code == 0);
-				var out = joinOutput(res) || _('(无输出)');
-
-				self.setResult(ok ? 'ok' : 'err',
-					ok ? (enabled ? _('定时重启已启用') : _('定时重启已关闭'))
-					   : _('定时重启设置未保存 (退出码 %s)').format(res ? res.code : '?'),
-					out);
-
-				return self.refreshRestartStatus();
-			}, function(e) {
-				self.setResult('err', _('保存定时重启设置失败'), String(e.message || e));
-			});
+		return this.saveSchedule({
+			bin: AUTORESTART, enabled: enabled, extraArgs: [ schedule ],
+			savingMsg: _('正在保存定时重启设置…'),
+			okMsg: _('定时重启已启用'), offMsg: _('定时重启已关闭'),
+			failMsg: _('定时重启设置未保存 (退出码 %s)'),
+			errMsg: _('保存定时重启设置失败'),
+			refresh: function() { return self.refreshRestartStatus(); }
+		});
 	},
 
 	handleRestartRemove: function(ev) {

@@ -51,6 +51,10 @@ LOG_TAG="mihomo-autoupdate"
 # 铁律: 定时任务不写整点, 分钟取非 0 (17)。
 DEFAULT_SCHEDULE="17 4 * * *"
 
+# 定时任务公共函数 (validate_schedule / strip_block / write_crontab /
+# managed_line / uci_save_settings); 本脚本只保留有差异的 cron_reload。
+[ -s /usr/share/mihomo/cron-common.sh ] && . /usr/share/mihomo/cron-common.sh
+
 die() {
 	echo "错误: $*" >&2
 	exit 1
@@ -79,21 +83,6 @@ source_get() {
 
 # cron 时间字段: 只允许 0-9 * / , - 与空格, 且必须 5 段。
 # 页面上的 validSchedule() 用同一条规则 (/^[0-9*/, -]+$/ + 5 段) 先行拦一次。
-validate_schedule() {
-	local sched="$1"
-
-	printf '%s' "$sched" | grep -qE '^[0-9*/, -]+$' \
-		|| die "非法的执行时间 '$sched' (只允许 0-9 空格 * / , -)"
-
-	# 数段数必须临时关掉通配展开: 值里几乎一定含 '*', 而 "$sched" 一旦不加引号
-	# 就会被当成通配符展开成当前目录下的文件名 (段数于是变成几十上百, 校验必然失败)。
-	set -f
-	# shellcheck disable=SC2086
-	set -- $sched
-	set +f
-
-	[ $# -eq 5 ] || die "非法的执行时间 '$sched' (需要 5 段: 分 时 日 月 周)"
-}
 
 # 单引号包裹的值: 只要不含单引号就不会破坏 crontab 结构 (单引号内不做展开)
 validate_arg() {
@@ -115,36 +104,7 @@ validate_target() {
 
 # ---- crontab 读写 (只动托管块) ----
 
-strip_block() {
-	[ -f "$CRONTAB" ] || return 0
 
-	awk -v b="$BEGIN" -v e="$END" '
-		$0 == b { skip = 1; next }
-		$0 == e { skip = 0; next }
-		!skip   { print }
-	' "$CRONTAB"
-}
-
-write_crontab() {
-	# $1 = 托管块里的那行命令; 空字符串表示不写块
-	local t="$CRONTAB.$$" line="$1"
-
-	mkdir -p "$(dirname "$CRONTAB")" || die "无法创建 $(dirname "$CRONTAB")"
-
-	strip_block > "$t" || { rm -f "$t"; die "读取 $CRONTAB 失败"; }
-
-	if [ -n "$line" ]; then
-		[ -s "$t" ] && printf '\n' >> "$t"
-		{
-			printf '%s\n' "$BEGIN"
-			printf '%s\n' "$line"
-			printf '%s\n' "$END"
-		} >> "$t"
-	fi
-
-	chmod 600 "$t"
-	mv -f "$t" "$CRONTAB" || { rm -f "$t"; die "替换 $CRONTAB 失败"; }
-}
 
 cron_reload() {
 	[ -x /etc/init.d/cron ] || die "系统里没有 cron 服务 (/etc/init.d/cron), 无法启用定时更新"
@@ -158,50 +118,9 @@ cron_reload() {
 	fi
 }
 
-managed_line() {
-	[ -f "$CRONTAB" ] || return 0
-
-	awk -v b="$BEGIN" -v e="$END" '
-		$0 == b { inblk = 1; next }
-		$0 == e { inblk = 0; next }
-		inblk && !/^#/ { print }
-	' "$CRONTAB"
-}
 
 # ---- uci 读写 (命令行 uci, 不经过 ubus, 因此不会触发服务 reload) ----
 
-uci_save_settings() {
-	# $1=enabled $2=target $3=schedule
-	local enabled="$1" target="$2" schedule="$3"
-
-	command -v uci >/dev/null 2>&1 || die "系统里没有 uci 命令, 无法保存定时设置"
-
-	# 段不存在时先建出来, 这样 uci show 里能看到它, 也知道类型
-	uci -q get "mihomo.autoupdate" >/dev/null 2>&1 \
-		|| uci -q set "mihomo.autoupdate=autoupdate" >/dev/null 2>&1 \
-		|| die "无法创建 uci 段 mihomo.autoupdate"
-
-	uci -q set "mihomo.autoupdate.enabled=$enabled"
-
-	if [ -n "$target" ]; then
-		uci -q set "mihomo.autoupdate.target=$target"
-	else
-		uci -q delete "mihomo.autoupdate.target" 2>/dev/null
-	fi
-
-	if [ -n "$schedule" ]; then
-		uci -q set "mihomo.autoupdate.schedule=$schedule"
-	else
-		uci -q delete "mihomo.autoupdate.schedule" 2>/dev/null
-	fi
-
-	# 旧版本把订阅链接快照在 mihomo.autoupdate.url 里, 那是「配置与来源脱钩」的
-	# 根源 (换目标不换链接)。现在链接只在 <workdir>/sources 里有一份, 这里顺手
-	# 把这个历史键删掉, 免得残留值继续误导人。
-	uci -q delete "mihomo.autoupdate.url" 2>/dev/null
-
-	uci -q commit mihomo || die "写入 /etc/config/mihomo 失败"
-}
 
 # ---- 命令 ----
 
@@ -233,7 +152,7 @@ do_set() {
 	# 明确告一声, 免得用户以为自己填的链接生效了。
 	[ -n "$legacyurl" ] && echo "注意: 定时更新的订阅链接不再单独保存, 传入的链接已被忽略; 来源统一取 $WORKDIR/sources 里该配置的记录。"
 
-	uci_save_settings "$enabled" "$target" "$schedule"
+	uci_save_settings "autoupdate" "autoupdate" "定时更新" "$enabled" "$schedule" "$target"
 
 	# 写完 uci 立刻生效 (apply 自己会读回刚写的值)
 	do_apply
@@ -283,9 +202,6 @@ do_apply() {
 }
 
 do_remove() {
-	config_load mihomo
-	config_get enabled "autoupdate" "enabled" "0"
-
 	write_crontab ""
 	cron_reload
 
@@ -293,7 +209,7 @@ do_remove() {
 }
 
 do_status() {
-	local enabled target schedule url rc_enabled rc_running line
+	local enabled target schedule url line
 
 	config_load mihomo
 	config_get enabled  "autoupdate" "enabled"  "0"
