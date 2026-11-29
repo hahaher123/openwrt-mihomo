@@ -36,6 +36,7 @@ var RE_MARK = /^0x[0-9a-fA-F]{1,8}$/;
 var RE_CIDR4 = /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\/(3[0-2]|[12][0-9]|[0-9]))?$/;
 
 // "每行一个 CIDR" 文本 -> 数组: 丢弃空行与 # 注释行。裸 IP 视为 /32。
+// 校验失败返回 { error: 描述 } (含行号与原文), 成功返回 { list: [...] }。
 function parseIpLines(text) {
 	var out = [];
 	var lines = String(text || '').split(/\n/);
@@ -47,7 +48,7 @@ function parseIpLines(text) {
 			continue;
 
 		if (!RE_CIDR4.test(line))
-			return null;
+			return { error: _('第 %d 行无效: "%s"').format(i + 1, line) };
 
 		if (line.indexOf('/') < 0)
 			line = line + '/32';
@@ -55,7 +56,7 @@ function parseIpLines(text) {
 		out.push(line);
 	}
 
-	return out;
+	return { list: out };
 }
 
 return view.extend({
@@ -136,15 +137,15 @@ return view.extend({
 
 		var proxy = parseIpLines(inp.proxy_ip.value);
 
-		if (proxy === null) {
-			ui.addNotification(null, E('p', _('代理 IP 段含无效行: 每行一个 IPv4 CIDR, 如 8.8.8.8/32')), 'error');
+		if (proxy.error) {
+			ui.addNotification(null, E('p', _('代理 IP 段格式错误, 未写入: %s; 每行一个 IPv4 CIDR, 如 8.8.8.8/32').format(proxy.error)), 'error');
 			return null;
 		}
 
 		var priv = parseIpLines(inp.private_ip.value);
 
-		if (priv === null) {
-			ui.addNotification(null, E('p', _('私有 IP 段含无效行: 每行一个 IPv4 CIDR, 如 192.168.0.0/16')), 'error');
+		if (priv.error) {
+			ui.addNotification(null, E('p', _('私有 IP 段格式错误, 未写入: %s; 每行一个 IPv4 CIDR, 如 192.168.0.0/16').format(priv.error)), 'error');
 			return null;
 		}
 
@@ -153,8 +154,8 @@ return view.extend({
 			tproxy_port: inp.tproxy_port.value,
 			fwmark: inp.fwmark.value,
 			table: inp.table.value,
-			proxy_ip: proxy,
-			private_ip: priv
+			proxy_ip: proxy.list,
+			private_ip: priv.list
 		};
 	},
 
@@ -183,10 +184,15 @@ return view.extend({
 			return fs.exec(GEN_PATH, [ 'apply' ]).then(function(res) {
 				var out = (res && res.stdout) ? res.stdout.trim() : '';
 
-				if (res && res.code === 0) {
-					ui.addNotification(null, E('p', out || _('参数已应用')), 'info');
+			if (res && res.code === 0) {
+				// 生成器 apply 已把暂存提交进 /etc/config, 重读快照以显示权威值
+				return uci.unload('mihomo').then(function() {
+					return uci.load('mihomo');
+				}).then(function() {
 					self.refreshParamUI();
-				} else {
+					ui.addNotification(null, E('p', out || _('参数已应用')), 'info');
+				});
+			} else {
 					out = (out + (res && res.stderr ? '\n' + res.stderr : '')).trim();
 					ui.addNotification(null, E('p', _('应用失败: %s').format(out || _('未知错误'))), 'error');
 				}

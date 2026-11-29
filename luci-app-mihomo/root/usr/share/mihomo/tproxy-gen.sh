@@ -355,6 +355,9 @@ case "$1" in
 		ok "文件已生成 (生效时机: mihomo 重启加载透明代理规则时)"
 		;;
 	apply)
+		# LuCI 页面 uci.save() 只写暂存区 (/tmp/.uci/mihomo), config_load 读不到;
+		# 先合并到 /etc/config 再 load, 无暂存时为 no-op
+		uci commit mihomo 2>/dev/null
 		load_params
 		validate_params
 		render_files
