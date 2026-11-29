@@ -2,6 +2,9 @@
 
 > Fork/改造自 [douglarek/mihomo-openwrt](https://github.com/douglarek/mihomo-openwrt)：mihomo 包主体与 CI 构建流程引自该项目，本仓库新增 LuCI 管理界面并合并为单仓库扁平结构。上游功能未做删改。
 
+> [!IMPORTANT]
+> **本插件需配合 mosdns / oxidns 这类分流 DNS 使用**（本插件自身不做 DNS 分流）：CN 域名走普通 DNS 解析出真实 IP，不进代理；代理域名走 mihomo 的 **Fake-ip DNS** 解析出 `198.18.0.0/16` 假 IP，被透明代理的 `proxy_ip` 规则捕获进入代理。二者配合透明代理设置才能实现「国内直连、代理域名走 mihomo」的分流代理，具体配置见 [透明代理](#透明代理nft-redirect--tproxy-混合模式) 一节。
+
 ## 仓库内容
 
 ```
@@ -15,9 +18,10 @@ openwrt-mihomo/
                        #       autoupdate.sh（定时更新的计划任务管理脚本）
                        #       autorestart.sh（定时重启服务的计划任务管理脚本）
                        #       ui.sh        （外部面板下载安装器）
-                       # 页面可编辑的规则文件在 /etc/mihomo/：
-                       #       tproxy.sh    （透明代理的 fwmark 策略路由脚本）
-                       #       clash.nft    （透明代理的 nft 规则，独立表 inet clash）
+                       #       tproxy-gen.sh（「透明代理」页参数 → 生成 tproxy.sh / clash.nft）
+                       # 透明代理规则文件在 /etc/mihomo/（由 tproxy-gen.sh 从 uci mihomo.tproxy 生成）：
+                       #       tproxy.sh    （fwmark 策略路由脚本）
+                       #       clash.nft    （nft 规则，独立表 inet clash）
 ```
 
 `.ci/prune-releases.sh` 是发版后裁剪旧 Release 的脚本（只保留最新 5 个），由 `build.yml` 自动调用。
@@ -48,7 +52,7 @@ APK 会自动安装 kmod-tun、kmod-inet-diag、kmod-netlink-diag 等内核依�
 | --- | --- |
 | 运行状态 | 服务状态 / PID / 开机自启 / 程序版本（5 秒刷新）；一键启停；运行日志面板（最新 200 行、可逐页上翻回查到日志开头、日志存放位置与文件大小、可清空、可改上限） |
 | 运行参数 | 编辑 `/etc/config/mihomo`：enabled、conffile、workdir、user、ifaces、日志开关、dashboard；保存并应用即重启生效 |
-| 透明代理 | 开关透明代理（启动前加载策略路由与 nft 规则，停止时移除）；在线编辑 `tproxy.sh` / `clash.nft`；一键检查规则状态 |
+| 透明代理 | 开关透明代理（启动前加载策略路由与 nft 规则，停止时移除）；关键参数表单（REDIRECT/TPROXY 端口、fwmark、路由表号、代理 IP 段、私有 IP 段）一键应用/重置为初始设置，规则文件由参数自动生成；一键检查规则状态 |
 | 配置文件 | 列出 / 编辑 / 校验 / 切换 / 删除 workdir 下的配置文件；远程导入订阅；上传本地配置文件；模版转换与 per-profile 覆写；更新订阅与定时更新订阅 |
 | 后台管理 | 内嵌 external-ui 仪表盘（metacubexd / yacd 等），默认走同源反代 `/mihomo-ui/`（nginx locations 随包自带，http/https 自适应，https 下不被浏览器混合内容策略拦截）；可在「运行参数」页改回直连地址（如 `http://<路由器>:9090/ui`） |
 
@@ -106,8 +110,37 @@ tproxy-port: 7894   # UDP TPROXY 入口（两端口不能相同，绑同口会�
 ```
 
 - **不要启用 `tun:`**，也不要保留旧版 fw4 include `/etc/nftables.d/11-clash.nft`——都会与独立表重复改写路由 / 流量
-- 分流由 `clash.nft` 顶部的 `proxy_ip` 集合决定：默认含 fake-ip 段 `198.18.0.0/16`，配合 `dns.enhanced-mode: fake-ip` 自动捕获；按真实 IP 分流需自行把目标网段加入集合
+- 分流由 `proxy_ip` 集合决定：默认含 fake-ip 段 `198.18.0.0/16`，配合 `dns.enhanced-mode: fake-ip` 自动捕获；按真实 IP 分流需在「透明代理」页把目标网段加入代理 IP 段
+- 规则文件由「透明代理」页参数自动生成（uci `mihomo.tproxy`）：手工修改 `tproxy.sh` / `clash.nft` 会被「应用参数」覆盖；`block_ip6`（v6 封锁段）不开放编辑
 - 排查：nft 加载是**整体原子操作**，任意一行报错则整个文件不生效；`nft list table inet clash` 的 packets 计数为 0 说明流量未匹配
+
+### 分流 DNS 配置方式（透明代理的前提）
+
+透明代理只认目标 IP：CN 域名若也被解析成 fake-ip，会被错误地推进代理。因此需要 mosdns / oxidns 等分流 DNS 把「哪个域名问谁」分好，再由 fake-ip + `proxy_ip` 集合完成捕获：
+
+```text
+客户端 ──→ 分流 DNS (oxidns/mosdns)
+            ├── CN 域名        → 普通 DNS (运营商/公共 DNS)，返回真实 IP → 不匹配 proxy_ip → 直连
+            └── 代理域名(gfw列表) → mihomo Fake-ip DNS，返回 198.18.x.x → 命中 proxy_ip → 进代理
+```
+
+需要的三处配置：
+
+1. **mihomo**（config.yaml）：开启 Fake-ip DNS 并监听一个供分流 DNS 转发的端口
+
+   ```yaml
+   dns:
+     enable: true
+     enhanced-mode: fake-ip
+     fake-ip-range: 198.18.0.0/16   # 须与 clash.nft 的 proxy_ip 集合对应
+     listen: 0.0.0.0:1053           # 分流 DNS 转发代理域名到这里
+     fake-ip-filter:                # 不该拿假 IP 的域名按需排除
+       - '+.lan'
+   ```
+
+2. **分流 DNS**（oxidns 为例）：代理域名列表（如 gfw 列表）转发到 mihomo 的 DNS 监听端口，CN/默认流量走普通 DNS。mosdns 同理，把 gfw 队列的 forward 指向 `mihomo DNS 端口` 即可
+
+3. **透明代理**：确认「透明代理」页的代理 IP 段含 fake-ip 段 `198.18.0.0/16`（默认已含）；REDIRECT/TPROXY 端口与 mihomo 的 `redir-port` / `tproxy-port` 一致（页面「应用参数」即生成并加载规则）
 
 更多用法见原作者的 [gist 笔记](https://gist.github.com/douglarek/99fb8d7f30fac2a6d2e9a32a47296e30)。
 
@@ -135,7 +168,7 @@ make package/luci-app-mihomo/compile V=s           # 硬依赖 +mihomo，自动�
 
 推送 main 且**任一 Makefile 的版本号**（`PKG_VERSION` / `PKG_RELEASE`）变化时，自动构建并发布 Release（按 tag 判重，同版本不重复构建）；也可在 [Actions → Build and release Mihomo APK](https://github.com/hahaher123/openwrt-mihomo/actions/workflows/build.yml) 手动 Run workflow 重跑（勾选 force 可在版本未变时强制重建并覆盖资产）。产物含 x86_64 与 aarch64_generic 两个架构。
 
-- **tag 规则**：`v<mihomo 版本>-r<修订>-luci<LuCI 版本>-r<修订>`，当前对应 `v1.19.33-r3-luci1.0.5-r2`
+- **tag 规则**：`v<mihomo 版本>-r<修订>-luci<LuCI 版本>-r<修订>`，当前对应 `v1.19.34-r2-luci1.1-r6`
 - **版本号约定**：修 bug / 调整已安装文件只升 `PKG_RELEASE`；新增功能或跟进上游版本升 `PKG_VERSION` 并把 `PKG_RELEASE` 重置为 `1`；只改文档或 CI 不动版本号
 - **Release 保留策略**：只保留最新 **5** 个 Release，更旧的连同其 APK 资产自动删除（git tag 保留，故历史版本仍可追溯、可按 tag 自行构建）。清理由每次发版后自动执行，无需人工干预；需要单独补跑时用 [Actions → Prune old releases](https://github.com/hahaher123/openwrt-mihomo/actions/workflows/prune-releases.yml)（不触发构建，可指定保留数量）
 - **上游自动跟进**：每周一 10:17（北京时间）探测 MetaCubeX/mihomo 的最新正式版，高于当前 `PKG_VERSION` 时自动升版本、推送并触发构建发布

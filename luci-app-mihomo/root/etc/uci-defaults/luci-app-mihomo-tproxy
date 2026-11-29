@@ -1,0 +1,14 @@
+#!/bin/sh
+# 透明代理参数化(1.1-r6): mihomo.tproxy 参数节 + 生成 tproxy.sh/clash.nft。
+# tproxy-gen.sh seed: 节已存在则跳过; 缺失时先从现有文件迁移(保护 r5 前的手改),
+# 再由 render 用 UCI 参数重写文件。render 失败时保留包内静态文件作兜底。
+
+[ -x /usr/share/mihomo/tproxy-gen.sh ] || exit 0
+
+/usr/share/mihomo/tproxy-gen.sh seed >/dev/null 2>&1
+/usr/share/mihomo/tproxy-gen.sh render >/dev/null 2>&1
+
+# 参数化后文件由生成器接管, 清掉升级时可能出现的 .apk-new 干扰文件
+rm -f /etc/mihomo/tproxy.sh.apk-new /etc/mihomo/clash.nft.apk-new
+
+exit 0

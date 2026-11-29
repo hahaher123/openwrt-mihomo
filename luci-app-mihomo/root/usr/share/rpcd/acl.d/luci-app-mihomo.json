@@ -18,6 +18,7 @@
 				"/usr/share/mihomo/autorestart.sh": [ "exec" ],
 				"/usr/share/mihomo/log.sh": [ "exec" ],
 				"/usr/share/mihomo/ui.sh": [ "exec" ],
+				"/usr/share/mihomo/tproxy-gen.sh": [ "exec" ],
 				"/tmp/mihomo-ui.log": [ "read" ]
 			},
 			"uci": [ "mihomo" ]
@@ -34,6 +35,7 @@
 				"/usr/share/mihomo/autorestart.sh": [ "exec" ],
 				"/usr/share/mihomo/log.sh": [ "exec" ],
 				"/usr/share/mihomo/ui.sh": [ "exec" ],
+				"/usr/share/mihomo/tproxy-gen.sh": [ "exec" ],
 				"/tmp/mihomo-config-check.yaml": [ "write" ],
 				"/tmp/mihomo-config-upload.*": [ "write" ]
 			},

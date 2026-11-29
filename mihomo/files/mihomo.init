@@ -283,12 +283,25 @@ tproxystatus() {
 
 	echo "uci mihomo.main.transparent = $transparent$([ "$transparent" -eq 1 ] || echo '  (透明代理未开启, 规则应为空)')"
 	echo
-	echo "== ip rule =="
+	# MARK/TABLE 以 /etc/mihomo/tproxy.sh 内的变量为准 (LuCI 页面参数化后可能非默认值)
+	local mark table
+	mark="0x100"
+	table="256"
+	if [ -f /etc/mihomo/tproxy.sh ]; then
+		local v
+		v="$(sed -n 's/^[[:space:]]*MARK="\([^"]*\)".*/\1/p' /etc/mihomo/tproxy.sh 2>/dev/null | head -n 1)"
+		[ -n "$v" ] && mark="$v"
+		v="$(sed -n 's/^[[:space:]]*TABLE="\([^"]*\)".*/\1/p' /etc/mihomo/tproxy.sh 2>/dev/null | head -n 1)"
+		[ -n "$v" ] && table="$v"
+	fi
+	echo "fwmark=$mark table=$table (取自 /etc/mihomo/tproxy.sh)"
+	echo
+	echo "== ip rule (fwmark $mark lookup $table) =="
 	ip rule show
 	echo
-	echo "== ip route show table 256 =="
-	ip route show table 256 2>&1 | grep . ||
-		echo "(表 256 为空 —— tproxy.sh start 未执行或规则已被移除)"
+	echo "== ip route show table $table =="
+	ip route show table "$table" 2>&1 | grep . ||
+		echo "(表 $table 为空 —— tproxy.sh start 未执行或规则已被移除)"
 	echo
 	echo "== nft table inet clash =="
 	nft list table inet clash 2> /dev/null ||
