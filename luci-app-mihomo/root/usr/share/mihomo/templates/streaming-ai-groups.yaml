@@ -68,14 +68,29 @@ proxy-groups:
       filter: "(?i)美国|美|洛杉矶|圣何塞|圣克拉拉|西雅图|芝加哥|凤凰城|费利蒙|拉斯维加斯|波特兰|达拉斯|俄勒冈|硅谷|us|united ?states|🇺🇸"
 
 rules:
+    # 私有网络 / 保留地址优先直连
+    - GEOIP,private,DIRECT,no-resolve
     - GEOSITE,private,DIRECT
+    # 广告拦截
     - GEOSITE,category-ads-all,REJECT
+    # AI 服务: 大集合 + 细分, 覆盖 ChatGPT / Claude / Gemini / Copilot 等
     - GEOSITE,category-ai-!cn,🤖 AI 服务
+    - GEOSITE,category-ai-chat-!cn,🤖 AI 服务
+    - GEOSITE,openai,🤖 AI 服务
+    # 流媒体: 主流平台全集
     - GEOSITE,youtube,🎬 流媒体
     - GEOSITE,netflix,🎬 流媒体
     - GEOSITE,disney,🎬 流媒体
     - GEOSITE,spotify,🎬 流媒体
+    - GEOSITE,hulu,🎬 流媒体
+    - GEOSITE,primevideo,🎬 流媒体
+    - GEOSITE,bahamut,🎬 流媒体
+    - GEOSITE,twitch,🎬 流媒体
+    - GEOSITE,soundcloud,🎬 流媒体
+    # 国内域名 / 国内媒体直连
     - GEOSITE,cn,DIRECT
-    - GEOIP,private,DIRECT,no-resolve
-    - GEOIP,CN,DIRECT
+    - GEOSITE,category-media-cn,DIRECT
+    # 国内 IP 直连
+    - GEOIP,CN,DIRECT,no-resolve
+    # 兜底
     - MATCH,🚀 节点选择
