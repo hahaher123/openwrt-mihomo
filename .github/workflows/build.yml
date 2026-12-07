@@ -286,6 +286,16 @@ jobs:
           ls -l dist/
           [ -n "$(ls -A dist 2>/dev/null)" ] || { echo "::error::no APK was produced"; exit 1; }
 
+      # 发布前门禁：校验 apk v3 容器完整性。
+      # 背景：apk 包是 "ADBd" + raw DEFLATE 流，apk-tools 3.0.5 的读取器按「可拼接流」
+      # 处理，deflate 流结束后多 1 字节都会被当作下一个流头，安装时报
+      # "file format is invalid or inconsistent"。而 apk adbdump / apk manifest 走
+      # mmap 只读元数据，不扫完整数据流，SDK 的 INDEX 校验（apk mkndx + adbdump）
+      # 拦不住这类缺陷 —— 实测 r8 发布资产正是这样坏的（deflate 流尾部多 4 字节）。
+      # 真机症状：apk add /tmp/xxx.apk 失败，去掉尾部字节后立刻可装。
+      - name: Verify APK container integrity
+        run: python3 .ci/check-apk-container.py dist/*.apk
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
