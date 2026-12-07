@@ -75,7 +75,7 @@ APK 会自动安装 kmod-tun、kmod-inet-diag、kmod-netlink-diag 等内核依�
 - **校验先行**：保存 / 保存并重启 / 远程导入都先用 `mihomo -t` 校验（参数与服务启动一致，在 `/tmp` 进行），不通过不写盘；配置文件权限 `0600`（含订阅凭据）
 - **远程导入**：下载到 `/tmp` → 校验 → 安装，任何一步失败不落盘、不覆盖同名文件；gzip / base64 订阅自动解码
 - **上传与删除**：上传本机 `.yaml` 走与保存相同的分块暂存 + 校验链路，同名覆盖前先确认；删除在页面确认后执行，当前生效的配置一律拒删，文件与其订阅链接记录一并移除
-- **模版转换（订阅转换）**：每个配置文件可绑定一份「模版」（`config.sh template`，随包内置五份（经典分组 / 完整分流 ACL4SSR 增强 / 流媒体与 AI 分流 / 负载均衡 / 精简分组），也可放 `<workdir>/templates/` 自建）。应用模版 = 保留服务器（proxies / proxy-providers）与 dns / sniffer 等其余段落，把 `proxy-groups` / `rules` 整体重写成模版定义的分组与规则——地区组用 `include-all: true` + 正则 `filter` 自动收节点；dns 里 `#组名` 出站后缀同步重写为模版主组（防 DNS 环路）。转换与手动更新走同一套校验链路，`mihomo -t` 不通过不落盘
+- **模版转换（订阅转换）**：每个配置文件可绑定一份「模版」（`config.sh template`，随包内置五份（经典分组 / 完整分流 ACL4SSR 增强 / 流媒体与 AI 分流 / 负载均衡 / 精简分组），也可放 `<workdir>/templates/` 自建）。应用模版 = 保留服务器（proxies / proxy-providers）与 dns / sniffer 等其余段落，把 `proxy-groups` / `rules` 整体重写成模版定义的分组与规则——地区组用 `include-all: true` + 正则 `filter` 自动收节点；dns 里 `#组名` 出站后缀同步重写为模版主组（防 DNS 环路）。**注意 `rule-providers` 段：模版含该段则整体替换，模版不含则把目标原有的 `rule-providers` 删除**（因为模版规则不使用它）——如果原配置依赖 rule-provider 规则，请改用自带 `rules` 的模版或提前合并到覆写里。页面点「应用模版」时会**自动写入模版绑定**（`template_map`），这样下次「更新订阅」也按同一模版重写组与规则，不会出现"应用后一更新就被冲掉"；只想改绑定不改当前文件可单独点「保存模版绑定」。转换与手动更新走同一套校验链路，`mihomo -t` 不通过不落盘
 - **per-profile 覆写（Verge Merge 语义）**：每个配置文件可有一份独立覆写文件 `<workdir>/overrides/<配置名>.yaml`（LuCI 页面直接编辑）：`<键>` 整段替换、`prepend-<键>` 插到列表最前、`append-<键>` 追加到列表最后（注意 rules 以 MATCH 结尾时追加在其后的条目不会生效；覆写条目与目标已有同内容条目自动去重，重复应用不会翻倍；插入时缩进自动重排到目标列表的缩进）。留空保存即停用。覆写在模版之后执行、优先级最高，结果同样过 `mihomo -t`。「保存覆写」后点「应用覆写」可立即生效（不拉订阅、不做模版转换，直接改写该配置并按需重启）——这是无订阅链接的本地配置让覆写生效的主路径
 - **更新订阅 / 定时更新订阅**：按订阅重拉后只提取 `proxies`（订阅只提供服务器），组与规则按来源生成——绑定了模版的配置走模版转换，未绑定的沿用订阅自带 `proxy-groups`（旧行为）；最后应用该配置的覆写文件。与本地一致时不写盘不重启，有变化才写入并重启服务。订阅链接记录在 `<workdir>/sources`，更新无需重填。定时更新即把同一流程挂为 cron（只写在页面管理的标记块里，不影响手工 crontab），计划任务只记目标文件名、运行时常按名字取 `sources` 里的链接，换目标时来源自动跟随；目标没有记录链接时拒绝启用。结果写入系统日志（标签 `mihomo-autoupdate`）
 - **定时重启服务**：低峰时段自动 `restart` mihomo（释放连接状态与内存），同一套 cron 标记块机制，不影响手工 crontab 与定时更新任务
@@ -168,7 +168,7 @@ make package/luci-app-mihomo/compile V=s           # 硬依赖 +mihomo，自动�
 
 推送 main 且**任一 Makefile 的版本号**（`PKG_VERSION` / `PKG_RELEASE`）变化时，自动构建并发布 Release（按 tag 判重，同版本不重复构建）；也可在 [Actions → Build and release Mihomo APK](https://github.com/hahaher123/openwrt-mihomo/actions/workflows/build.yml) 手动 Run workflow 重跑（勾选 force 可在版本未变时强制重建并覆盖资产）。产物含 x86_64 与 aarch64_generic 两个架构。
 
-- **tag 规则**：`v<mihomo 版本>-r<修订>-luci<LuCI 版本>-r<修订>`，当前对应 `v1.19.34-r2-luci1.1-r7`
+- **tag 规则**：`v<mihomo 版本>-r<修订>-luci<LuCI 版本>-r<修订>`，当前对应 `v1.19.34-r2-luci1.1-r8`
 - **版本号约定**：修 bug / 调整已安装文件只升 `PKG_RELEASE`；新增功能或跟进上游版本升 `PKG_VERSION` 并把 `PKG_RELEASE` 重置为 `1`；只改文档或 CI 不动版本号
 - **Release 保留策略**：只保留最新 **5** 个 Release，更旧的连同其 APK 资产自动删除（git tag 保留，故历史版本仍可追溯、可按 tag 自行构建）。清理由每次发版后自动执行，无需人工干预；需要单独补跑时用 [Actions → Prune old releases](https://github.com/hahaher123/openwrt-mihomo/actions/workflows/prune-releases.yml)（不触发构建，可指定保留数量）
 - **上游自动跟进**：每周一 10:17（北京时间）探测 MetaCubeX/mihomo 的最新正式版，高于当前 `PKG_VERSION` 时自动升版本、推送并触发构建发布

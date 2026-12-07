@@ -541,6 +541,11 @@ return view.extend({
 		// 切换目标时必须覆盖链接输入框, 否则会把上一项的链接用到新目标上
 		this.syncSourceField(true);
 
+		// 列表选中项与模版/覆写目标下拉必须指向同一个配置文件: 否则会出现
+		// 「应用模版改 A、更新订阅改 B」的目标错位。切换列表时强制同步下拉,
+		// 并连带刷新模版绑定提示、预览与覆写编辑区。
+		this.syncTplProfTo(name);
+
 		return fs.read(this.pathOf(name)).then(function(content) {
 			cmeditor.setValue(self.ta, content || '');
 		}, function(e) {
@@ -558,6 +563,26 @@ return view.extend({
 
 	tplProfSel: function() {
 		return this._tplProfSel ? this._tplProfSel.value : '';
+	},
+
+	// 把模版/覆写区的目标下拉同步到 name (列表选中项), 并联动刷新绑定提示、
+	// 模版预览与覆写编辑区。option 不存在时不动下拉。
+	// callers: handlePick (列表切换)、handleTplProfChange 之外的统一入口。
+	syncTplProfTo: function(name) {
+		var sel = this._tplProfSel;
+
+		if (!sel || !name)
+			return;
+
+		for (var i = 0; i < sel.options.length; i++)
+			if (sel.options[i].value == name) {
+				sel.selectedIndex = i;
+				break;
+			}
+
+		this.syncTplSelection();
+		this.loadTplPreview();
+		return this.loadOverrideContent();
 	},
 
 	// uci 里的模版绑定 (只读): list 元素 "<profile>=<tpl-id>"
@@ -646,9 +671,9 @@ return view.extend({
 	},
 
 	handleTplProfChange: function(ev) {
-		this.syncTplSelection();
-		this.loadTplPreview();
-		return this.loadOverrideContent();
+		// 模版区目标下拉与列表选中项统一为同一目标: 从下拉切换时复用 handlePick,
+		// 同步列表选中项 / 编辑区 / 订阅链接框 / 覆写区, 避免两处指向不同文件。
+		return this.handlePick(this.tplProfSel());
 	},
 
 	// 模版预览: 选中即拉一份模版全文 (含 template-info 头), 只读展示
@@ -694,17 +719,29 @@ return view.extend({
 			var ok = (res && res.code == 0);
 			var out = joinOutput(res);
 
-			self.setResult(ok ? 'ok' : 'err',
-				ok ? _('模版已应用') : _('应用模版失败 (退出码 %s)').format(res ? res.code : '?'),
-				out || _('(无输出)'));
-
-			if (!ok)
+			if (!ok) {
+				self.setResult('err', _('应用模版失败 (退出码 %s)').format(res ? res.code : '?'),
+					out || _('(无输出)'));
 				return;
+			}
 
-			// 若改的是当前编辑中的文件, 编辑区一并刷新
-			return self.refreshList().then(function() {
-				if (self.selected)
-					return self.handlePick(self.selected);
+			// 应用模版必须同时写入绑定 (template_map): 否则下次「更新订阅」会按
+			// 旧绑定 / 未绑定重算组与规则, 刚应用的模版效果被静默冲掉。这是最容易
+			// 踩的误用点 —— 用户以为「应用」就一劳永逸, 实际只改了当前文件。
+			return fs.exec(HELPER, [ 'template', 'bind', name, id ]).then(function(bres) {
+				var bok = (bres && bres.code == 0);
+				self.setResult('ok', _('模版已应用并绑定'),
+					out + '\n' + _('绑定已保存: 后续「更新订阅」会按该模版重写组与规则。') +
+					(bok ? '' : '\n' + _('警告: 绑定保存出现异常, 请点「保存模版绑定」重试。')));
+
+				// 绑定写进 uci 了, 重新拉一次界面缓存; 改的是当前编辑文件时编辑区一并刷新
+				return uci.load('mihomo').then(function() {
+					self.syncTplSelection();
+					return self.refreshList().then(function() {
+						if (self.selected)
+							return self.handlePick(self.selected);
+					});
+				});
 			});
 		}, function(e) {
 			self.setResult('err', _('应用模版无法执行'), String(e.message || e));
@@ -798,9 +835,10 @@ return view.extend({
 				var ok = (res && res.code == 0);
 				var out = joinOutput(res);
 
-				self.setResult(ok ? 'ok' : 'err',
-					ok ? _('覆写已保存') : _('保存覆写失败 (退出码 %s)').format(res ? res.code : '?'),
-					out || _('(无输出)'));
+			self.setResult(ok ? 'ok' : 'err',
+				ok ? _('覆写已保存 (尚未生效: 点「应用覆写」立即生效, 或等下次更新订阅)')
+					: _('保存覆写失败 (退出码 %s)').format(res ? res.code : '?'),
+				out || _('(无输出)'));
 			}, function(e) {
 				self.setResult('err', _('保存覆写失败'), String((e && e.message) || e));
 			});
@@ -887,9 +925,10 @@ return view.extend({
 		return this.doUpdate();
 	},
 
-	// 只刷新 proxies / proxy-groups 两段, 其余内容 (rules / dns / tun 等以及
-	// 手动修改) 由脚本原样保留。下载、提取、对比、校验、写入与重启全在服务端
-	// 完成; 脚本最后会打印一行 "RESULT: ..." 说明它究竟做了哪一步。
+	// 从订阅只取 proxies; 组与规则按该配置的模版绑定生成 (绑模版走模版转换,
+	// 未绑用订阅自带的 proxy-groups), 再应用该配置的覆写文件。dns / tun 等其余
+	// 段落原样保留。下载、提取、对比、校验、写入与重启全在服务端完成; 脚本最后
+	// 会打印一行 "RESULT: ..." 说明它究竟做了哪一步。
 	doUpdate: function() {
 		var self = this;
 		var name = this.selected;

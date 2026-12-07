@@ -1,9 +1,11 @@
 #!/bin/bash
 # 定时更新 mihomo 的「服务器与代理组」。
 #
-# 实际动作全部交给 config.sh update: 它只替换 proxies / proxy-groups 两段, 并且
-# 在远程内容与本地一致时什么都不做; 只有内容确实变了才写盘并重启 mihomo。本脚本
-# 只负责把这条命令按 uci 里的设置写进 crontab, 并在关闭时把托管块移除。
+# 实际动作全部交给 config.sh update: 它从订阅取 proxies, 组与规则按该配置的
+# 模版绑定生成 (绑模版走模版转换、未绑用订阅自带 proxy-groups), 再应用该配置的
+# per-profile 覆写文件; 在生成结果与本地一致时什么都不做, 只有内容确实变了才
+# 写盘并重启 mihomo。本脚本只负责把这条命令按 uci 里的设置写进 crontab, 并在
+# 关闭时把托管块移除。
 #
 #   autoupdate.sh apply    读取 uci mihomo.autoupdate, 写入 /etc/crontabs/root 并生效
 #   autoupdate.sh set <enabled> <target> <schedule>
