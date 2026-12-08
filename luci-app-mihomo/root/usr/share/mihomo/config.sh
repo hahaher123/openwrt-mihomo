@@ -1508,13 +1508,30 @@ do_update() {
 	local target before after cur stage
 	local dl norm flog newp m1 m2 chk rc hints reason
 	local tplid n1 n2 note_p note_g note_ov
+	local is_current=0
 
 	[ -n "$name" ] || die "缺少配置文件名"
+
+	# @current = 定时更新专用目标: 运行时解析为当前生效配置 (uci main.conffile)。
+	# cron 行因此可以写死 "@current" 而不写死文件名 —— 无论 conffile 经页面还是
+	# 命令行被切换, 定时任务都会更新真正生效的那份配置, 不会出现「更新了 A、服务
+	# 跑的却是 B」的静默错配。sources/覆写/模版绑定按 basename 查, 与手动更新一致。
+	if [ "$name" = "@current" ]; then
+		is_current=1
+		[ -n "$CONFFILE" ] || die "更新失败: 无法确定当前生效配置 (uci mihomo.main.conffile 为空)"
+		name="$(basename "$CONFFILE")"
+	fi
 
 	normalize_name "$name"
 	name="$NAME"
 
-	target="$WORKDIR/$name"
+	# 写盘目标: @current 直接用 conffile 完整路径 (conffile 可能不在 workdir 下),
+	# 这样下方的 target == CONFFILE 重启判断恒成立; 其余按 workdir 拼接。
+	if [ "$is_current" = 1 ]; then
+		target="$CONFFILE"
+	else
+		target="$WORKDIR/$name"
+	fi
 
 	[ -f "$target" ] || die "更新 $name 失败: 配置文件不存在 ($target, 更新订阅只能作用于已存在的配置)"
 

@@ -36,13 +36,15 @@
 //   config.sh install 再校一遍并按 rename 原子装进 workdir
 // - 定时更新: 把「更新订阅」写成一条 cron 计划任务 (由 /usr/share/mihomo/autoupdate.sh
 //   的 set/apply 写 /etc/crontabs/root, 只动它自己那块带标记的内容), 设置存在
-//   uci mihomo.autoupdate (enabled/target/schedule); 本页面只读 uci,
+//   uci mihomo.autoupdate (enabled/schedule, target 恒为 @current); 本页面只读 uci,
 //   写入交给脚本 (避开 ubus 提交带来的服务 reload, 详见 autoupdate.sh)
+//   目标固定为当前生效配置: cron 写 '@current', config.sh 运行时解析为当时的
+//   uci mihomo.main.conffile。切换生效配置后定时任务自动跟随, 不单独选目标。
 //
 // 订阅链接记录在 <workdir>/sources ("<name> <url>" 每行一条), 由 config.sh
 // 在 import/update 时写入, 是链接的唯一事实源: 本页面读它预填「更新订阅」的
 // 输入框, 并作为「定时更新」的链接显示; cron 命令本身不带链接, 由
-// config.sh update 运行时按目标文件名去查 —— 换目标就自动换链接。
+// config.sh update 运行时按生效配置的文件名去查 —— 换配置就自动换链接。
 //
 // 校验统一用上游自带的 "mihomo -t", 参数与服务启动一致 (-f <配置> -d <workdir>)。
 // mihomo 按 -d 解析配置内的相对路径 (constant/path.go: Resolve 用 HomeDir),
@@ -1389,42 +1391,22 @@ return view.extend({
 			});
 	},
 
-	// 目标下拉框与配置文件列表同源, 清单变化时同步刷新
+	// 目标固定为当前生效配置: 只读显示它的文件名。清单变化时同步刷新, 确保
+	// 切换「设为当前配置」后这里立即跟上 (cfg() 实时读 uci, 无需额外状态)。
 	fillAutoTargets: function(entries) {
-		var names = this.sortedNames(entries);
-		var want = this.autoSettings().target;
-
 		if (!this.autoTarget)
 			return;
-
-		while (this.autoTarget.firstChild)
-			this.autoTarget.removeChild(this.autoTarget.firstChild);
-
-		this.autoTarget.appendChild(E('option', { 'value': '' }, [ _('（请选择配置文件）') ]));
-
-		for (var i = 0; i < names.length; i++) {
-			this.autoTarget.appendChild(E('option', {
-				'value': names[i].name,
-				'selected': (names[i].name == want) ? '' : null
-			}, [ names[i].name ]));
-		}
+		this.autoTarget.textContent = this.basename(this.cfg().conffile);
 	},
 
-	// 用 uci 里的值初始化表单 (在目标下拉框填充之后调用)
+	// 用 uci 里的值初始化表单 (目标显示由 fillAutoTargets 负责)
 	applyAutoSettings: function() {
 		var s = this.autoSettings();
-		this.autoTarget.value = s.target;
 		this.applyScheduleForm({
 			enabled: this.autoEnabled, freq: this.autoFreq, cron: this.autoCron
 		}, AUTO_SCHEDULES, s);
+		this.fillAutoTargets();
 		this.refreshAutoSourceInfo();
-	},
-
-	// 目标下拉框换成别的配置文件时, 立刻把「来源链接」这一行换成新目标的记录,
-	// 而不是沿用上一个目标留下的链接 (那正是脱钩的表现)。
-	handleAutoTarget: function(ev) {
-		this.refreshAutoSourceInfo();
-		return Promise.resolve();
 	},
 
 	// 展示定时任务真正会用的订阅链接: 取自 <workdir>/sources 里该文件的记录,
@@ -1434,7 +1416,8 @@ return view.extend({
 		if (!this.autoSrcInfo)
 			return;
 
-		var name = String(this.autoTarget.value || '');
+		// 目标恒为当前生效配置, 直接取 cfg().conffile 的 basename (实时读 uci)。
+		var name = this.basename(this.cfg().conffile);
 		var url = name ? ((this.sources || {})[name] || '') : '';
 		var ok = 'color:#1b5e20; background:#e8f5e9; border-left:4px solid #2e7d32;';
 		var bad = 'color:#8a1c1c; background:#fdecea; border-left:4px solid #c62828;';
@@ -1442,12 +1425,12 @@ return view.extend({
 
 		if (!name) {
 			this.autoSrcInfo.style.cssText = 'margin:10px 0; padding:8px 10px; border-radius:6px; font-size:0.92em;' + none;
-			this.autoSrcInfo.textContent = _('尚未选择目标配置。');
+			this.autoSrcInfo.textContent = _('尚未指定当前生效配置。');
 		}
 		else if (url) {
 			this.autoSrcInfo.style.cssText = 'margin:10px 0; padding:8px 10px; border-radius:6px; font-size:0.92em; word-break:break-all;' + ok;
 			this.autoSrcInfo.textContent =
-				_('来源链接 (取自 %s, 换目标时自动跟随): %s').format(this.sourcePath(), url);
+				_('来源链接 (取自 %s, 切换生效配置时自动跟随): %s').format(this.sourcePath(), url);
 		}
 		else {
 			this.autoSrcInfo.style.cssText = 'margin:10px 0; padding:8px 10px; border-radius:6px; font-size:0.92em;' + bad;
@@ -1476,20 +1459,23 @@ return view.extend({
 	handleAutoSave: function(ev) {
 		var self = this;
 		var enabled = !!this.autoEnabled.checked;
-		var target = String(this.autoTarget.value || '');
+		// 目标恒为 @current: 由 config.sh 运行时解析为当时的当前生效配置。
+		// 页面不传具体文件名, 也就不存在「目标下拉与运行配置不一致」的错配。
+		var target = '@current';
+		var currentName = this.basename(this.cfg().conffile);
 		var freq = String(this.autoFreq.value || '');
 		var schedule = (freq == 'custom') ? String(this.autoCron.value || '').trim() : freq;
 
 		if (enabled) {
-			if (!target) {
-				this.setResult('warn', _('请选择要定时更新的配置文件'), '');
+			if (!currentName) {
+				this.setResult('warn', _('请先在上方指定当前生效配置'), '');
 				return Promise.resolve();
 			}
 
-			// 链接不在这里传: 由 autoupdate.sh 按目标去 <workdir>/sources 查。
+			// 链接不在这里传: 由 config.sh update 按当前生效配置去 <workdir>/sources 查。
 			// 页面上先拦一次, 免得到服务端才发现没记录。
-			if (!((this.sources || {})[target] || '')) {
-				this.setResult('warn', _('%s 没有记录订阅链接, 无法启用定时更新').format(target),
+			if (!((this.sources || {})[currentName] || '')) {
+				this.setResult('warn', _('当前生效配置 %s 没有记录订阅链接, 无法启用定时更新').format(currentName),
 					_('请在上方「更新订阅」的输入框里填写链接并对该配置执行一次 (成功后链接会被记录), 或改用订阅链接重新导入。'));
 				return Promise.resolve();
 			}
@@ -1712,9 +1698,10 @@ return view.extend({
 		// ---- 定时更新表单 ----
 		this.autoEnabled = E('input', { 'type': 'checkbox' }, []);
 
-		this.autoTarget = E('select', {
-			'style': 'padding:7px 8px; border:1px solid #e2e2e2; border-radius:6px; background:#fff; font-family:monospace; min-width:180px;',
-			'change': ui.createHandlerFn(self, 'handleAutoTarget')
+		// 目标固定为「当前生效配置」: 只读显示, 不给下拉。下拉会让人误以为能
+		// 选别的文件, 与「更新运行中配置」的语义冲突 —— 那正是静默错配的根源。
+		this.autoTarget = E('code', {
+			'style': 'display:inline-block; padding:6px 9px; border:1px solid #e2e2e2; border-radius:6px; background:#f4f4f4; font-family:monospace; min-width:180px;'
 		}, []);
 
 		this.autoFreq = E('select', {
@@ -1870,11 +1857,13 @@ return view.extend({
 
 			E('h3', {}, [ _('定时更新订阅') ]),
 			E('div', { 'class': 'cbi-map-descr' }, [
-				_('启用后会写入一条计划任务 (cron), 按设定的频率对选中的配置文件执行与「更新订阅」完全相同的流程: 下载订阅 → 只提取 proxies → 生成组与规则 (绑模版走转换, 未绑沿用订阅组) → 应用覆写 → 与本地对比 → mihomo -t 校验 → 通过才写回文件。'),
+				_('启用后会写入一条计划任务 (cron), 按设定的频率对「当前生效配置」执行与「更新订阅」完全相同的流程: 下载订阅 → 只提取 proxies → 生成组与规则 (绑模版走转换, 未绑沿用订阅组) → 应用覆写 → 与本地对比 → mihomo -t 校验 → 通过才写回文件。'),
+				E('br'),
+				_('★ 目标固定为当前生效配置, 不单独选择: 计划任务只记一个标记, 运行时解析出当时的生效配置。因此在上方切换「设为当前配置」后, 定时任务会自动跟着更新新的生效配置, 不会出现「更新了 A、服务却跑 B」的错配。'),
 				E('br'),
 				_('内容与本地一致时什么都不做 (既不写盘也不重启); 内容有变化时更新配置并重启服务, 让新服务器立即生效。其余设置不会被改动; 每次结果与失败原因写入系统日志 (logread, 标签 mihomo-autoupdate)。'),
 				E('br'),
-				_('订阅链接不单独保存, 也不写进计划任务: 任务只记「更新哪个文件」, 运行时按文件名去 %s 里取该配置导入时记录的链接。所以换目标配置时链接自动跟着换, 不会拿上一个配置的链接去更新新目标。').format(c.workdir + '/sources'),
+				_('订阅链接不单独保存, 也不写进计划任务: 运行时按生效配置的文件名去 %s 里取该配置导入时记录的链接, 切换配置时链接自动跟着换。').format(c.workdir + '/sources'),
 				E('br'),
 				_('计划任务写在 /etc/crontabs/root 里由本页面管理的标记块中, 你自己添加的其它计划任务不受影响。')
 			]),
@@ -1883,7 +1872,7 @@ return view.extend({
 					this.autoEnabled, _('启用定时更新')
 				]),
 				E('label', { 'style': 'display:flex; align-items:center; gap:6px; color:#555;' }, [
-					_('目标配置'), this.autoTarget
+					_('目标配置 (跟随当前生效配置)'), this.autoTarget
 				]),
 				E('label', { 'style': 'display:flex; align-items:center; gap:6px; color:#555;' }, [
 					_('更新频率'), this.autoFreq, this.autoCron
