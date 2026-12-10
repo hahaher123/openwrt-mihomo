@@ -3,7 +3,7 @@
 # =====================================================================
 # 与 classic-groups.yaml 同一套转换规则 (见该文件头注释)，区别只在组的
 # 数量：两个组，适合节点数少或不想管地区组的订阅。规则保持精简但覆盖
-# 常用分流 (广告/成人拦截 + GFW/Google 代理 + 国内直连)，无外部 ruleset 依赖。
+# 常用分流 (广告拦截 + GFW/Google 代理 + 国内直连)，无外部 ruleset 依赖。
 # =====================================================================
 template-info:
   name: 精简分组
@@ -25,14 +25,17 @@ proxy-groups:
       exclude-filter: "(?i)剩余|流量|到期|过期|官网|推广|套餐|重置|expire|Traffic|Premium"
 
 rules:
-    # 私有网络 / 保留地址优先直连
+    # ★ GFW 被墙域名置顶: 该走代理的优先命中, 不被后续直连/拦截规则抢走。
+    - GEOSITE,gfw,🚀 节点选择
+    # 私有网络 / 保留地址优先直连 (gfw 不含内网域名, 紧随其后仍安全)
     - GEOIP,private,DIRECT,no-resolve
     - GEOSITE,private,DIRECT
-    # 拦截: 广告 + 成人
+    # 拦截: 广告 (成人内容不拦截, 交由后续规则/兜底正常走代理)
     - GEOSITE,category-ads-all,REJECT
-    - GEOSITE,category-porn,REJECT
+    # 国内可直连前置: 系统更新 / 游戏下载 (最常用的两条, 保持精简)
+    - GEOSITE,category-game-platforms-download,DIRECT
+    - GEOSITE,win-update,DIRECT
     # 需代理域名走主组
-    - GEOSITE,gfw,🚀 节点选择
     - GEOSITE,google,🚀 节点选择
     # 国内域名 / 国内媒体直连
     - GEOSITE,cn,DIRECT

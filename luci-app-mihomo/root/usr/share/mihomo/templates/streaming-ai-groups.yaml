@@ -68,25 +68,44 @@ proxy-groups:
       filter: "(?i)美国|美|洛杉矶|圣何塞|圣克拉拉|西雅图|芝加哥|凤凰城|费利蒙|拉斯维加斯|波特兰|达拉斯|俄勒冈|硅谷|us|united ?states|🇺🇸"
 
 rules:
-    # 私有网络 / 保留地址优先直连
+    # ★ GFW 被墙域名置顶: 该走代理的优先命中, 不被后续直连/拦截规则抢走。
+    - GEOSITE,gfw,🚀 节点选择
+    # 私有网络 / 保留地址优先直连 (gfw 不含内网域名, 紧随其后仍安全)
     - GEOIP,private,DIRECT,no-resolve
     - GEOSITE,private,DIRECT
     # 广告拦截
     - GEOSITE,category-ads-all,REJECT
-    # AI 服务: 大集合 + 细分, 覆盖 ChatGPT / Claude / Gemini / Copilot 等
-    - GEOSITE,category-ai-!cn,🤖 AI 服务
-    - GEOSITE,category-ai-chat-!cn,🤖 AI 服务
+    # 国内可直连前置: 游戏平台下载 / 国区游戏 / BT tracker / 系统更新 / NTP
+    - GEOSITE,category-game-platforms-download,DIRECT
+    - GEOSITE,category-games-cn,DIRECT
+    - GEOSITE,category-public-tracker,DIRECT
+    - GEOSITE,win-update,DIRECT
+    - GEOSITE,category-ntp,DIRECT
+    # AI 服务: 细分前置 + 大集合兜底, 覆盖 ChatGPT / Claude / Gemini / Copilot 等
     - GEOSITE,openai,🤖 AI 服务
+    - GEOSITE,google-gemini,🤖 AI 服务
+    - GEOSITE,anthropic,🤖 AI 服务
+    - GEOSITE,category-ai-chat-!cn,🤖 AI 服务
+    - GEOSITE,category-ai-!cn,🤖 AI 服务
     # 流媒体: 主流平台全集
     - GEOSITE,youtube,🎬 流媒体
     - GEOSITE,netflix,🎬 流媒体
     - GEOSITE,disney,🎬 流媒体
-    - GEOSITE,spotify,🎬 流媒体
-    - GEOSITE,hulu,🎬 流媒体
+    - GEOSITE,hbo,🎬 流媒体
     - GEOSITE,primevideo,🎬 流媒体
+    - GEOSITE,hulu,🎬 流媒体
+    - GEOSITE,spotify,🎬 流媒体
     - GEOSITE,bahamut,🎬 流媒体
     - GEOSITE,twitch,🎬 流媒体
     - GEOSITE,soundcloud,🎬 流媒体
+    - GEOSITE,tiktok,🎬 流媒体
+    - GEOSITE,dazn,🎬 流媒体
+    - GEOSITE,abema,🎬 流媒体
+    - GEOSITE,niconico,🎬 流媒体
+    - GEOSITE,dmm,🎬 流媒体
+    - GEOSITE,mytvsuper,🎬 流媒体
+    # 国外娱乐大集合兜底 (细分平台已在前命中)
+    - GEOSITE,category-entertainment,🎬 流媒体
     # 国内域名 / 国内媒体直连
     - GEOSITE,cn,DIRECT
     - GEOSITE,category-media-cn,DIRECT

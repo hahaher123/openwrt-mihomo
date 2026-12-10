@@ -2,14 +2,25 @@
 # mihomo 配置模版 —— 完整分流 (ACL4SSR 增强风格)
 # =====================================================================
 # 转换规则与 classic-groups.yaml 相同 (见该文件头注释)。区别只在分组
-# 更全: 在地区组之上叠加流媒体 / AI 服务 / Telegram / 游戏平台 /
-# 微软服务 / 苹果服务 / 广告拦截 / 漏网之鱼 等业务组, 规则按业务
-# 精细分流。规则仍为 GEOSITE / GEOIP 内联, 无外部 ruleset 依赖。
-# 参考: ACL4SSR (blackmatrix7) 与社区主流分流方案的组结构。
+# 更全: 在地区组之上叠加流媒体 / AI 服务 / Telegram / 社交 / 开发 /
+# 游戏平台 / 金融电商 / 微软 / 苹果 / 广告拦截 / 漏网之鱼等业务组,
+# 规则按业务精细分流。规则仍为 GEOSITE / GEOIP 内联, 无外部 ruleset 依赖。
+# 参考: ACL4SSR (blackmatrix7) 与社区主流分流方案 (如 HenryChiao/MIHOMO_YAMLS)
+# 的组结构与分流顺序。
+#
+# 分流顺序要点 (与社区实践一致):
+#   1) gfw 被墙域名置顶 —— 确保该走代理的优先命中, 不被后续直连/拦截规则抢走;
+#   2) 私有网络紧随 (gfw 列表不含内网域名, 置顶语义不受影响);
+#   3) 广告拦截 (成人内容不拦截);
+#   4) 国内可直连前置 (游戏下载 / 国区游戏 / BT tracker / 系统更新 / NTP);
+#   5) 业务分流: AI → 媒体 → IM → 社交 → 开发 → 游戏 → 金融电商 → 微软/苹果;
+#   6) 国内域名 / 媒体 / IP 直连; 7) 漏网之鱼兜底。
+# 所有 tag 均为设备 v2ray-geosite.dat 实存项 (已逐一核验), 缺失项会被 mihomo
+# 静默跳过, 故新增规则前须比对本地 geosite.dat 白名单。
 # =====================================================================
 template-info:
   name: 完整分流 (ACL4SSR 增强)
-  desc: 地区组 + 流媒体/AI/Telegram/游戏/微软/苹果/广告/漏网之鱼业务组; GEOSITE/GEOIP 内联规则
+  desc: 地区组 + 媒体/AI/Telegram/社交/开发/游戏/金融电商/微软/苹果/广告/漏网之鱼业务组; GEOSITE/GEOIP 内联规则
   adapter: 🚀 节点选择
 
 proxy-groups:
@@ -34,9 +45,18 @@ proxy-groups:
     - name: 📲 Telegram
       type: select
       proxies: [🚀 节点选择, ♻️ 自动选择, 🇭🇰 香港, 🇹🇼 台湾, 🇯🇵 日本, 🇰🇷 韩国, 🇸🇬 新加坡, 🇺🇸 美国]
+    - name: 📱 社交媒体
+      type: select
+      proxies: [🚀 节点选择, ♻️ 自动选择, 🇭🇰 香港, 🇹🇼 台湾, 🇯🇵 日本, 🇰🇷 韩国, 🇸🇬 新加坡, 🇺🇸 美国, 🌍 其它地区]
+    - name: 💻 开发服务
+      type: select
+      proxies: [🚀 节点选择, ♻️ 自动选择, 🇭🇰 香港, 🇹🇼 台湾, 🇯🇵 日本, 🇰🇷 韩国, 🇸🇬 新加坡, 🇺🇸 美国, 🌍 其它地区]
     - name: 🎮 游戏平台
       type: select
       proxies: [🚀 节点选择, ♻️ 自动选择, 🇭🇰 香港, 🇹🇼 台湾, 🇯🇵 日本, 🇰🇷 韩国, 🇸🇬 新加坡, 🇺🇸 美国, DIRECT]
+    - name: 🛒 金融电商
+      type: select
+      proxies: [🚀 节点选择, ♻️ 自动选择, 🇭🇰 香港, 🇸🇬 新加坡, 🇯🇵 日本, 🇺🇸 美国, 🌍 其它地区]
     - name: 🪟 微软服务
       type: select
       proxies: [DIRECT, 🚀 节点选择, ♻️ 自动选择]
@@ -100,26 +120,44 @@ proxy-groups:
       exclude-filter: "(?i)剩余|流量|到期|过期|官网|推广|套餐|重置|expire|Traffic|Premium|香港|港|hk|hong ?kong|🇭🇰|台湾|臺灣|台|新北|彰化|tw|taiwan|🇹🇼|日本|东京|大阪|埼玉|川日|泉日|沪日|深日|jp|japan|🇯🇵|韩国|韓國|首尔|首爾|韩|kr|korea|🇰🇷|新加坡|狮城|獅城|坡|sg|singapore|🇸🇬|美国|美|洛杉矶|圣何塞|圣克拉拉|西雅图|芝加哥|凤凰城|费利蒙|拉斯维加斯|波特兰|达拉斯|俄勒冈|硅谷|us|united ?states|🇺🇸"
 
 rules:
-    # 私有网络 / 保留地址优先直连 (no-resolve 避免对 fake-ip 触发额外解析)
+    # ★ GFW 被墙域名置顶: 该走代理的优先命中, 不被后续直连/拦截规则抢走。
+    #   (gfw 列表不含内网域名, 私有网络紧随其后依旧安全。)
+    - GEOSITE,gfw,🚀 节点选择
+    # 私有网络 / 保留地址直连 (no-resolve 避免对 fake-ip 触发额外解析)
     - GEOIP,private,DIRECT,no-resolve
     - GEOSITE,private,DIRECT
-    # 拦截: 广告 + 成人 (指向可切换的组, 默认 REJECT, 用户可改 DIRECT)
+    # 拦截: 广告 (指向可切换的组, 默认 REJECT, 用户可改 DIRECT)。成人内容不拦截,
+    # 交由后续规则/兜底正常走代理。
     - GEOSITE,category-ads-all,🛑 广告拦截
-    - GEOSITE,category-porn,🛑 广告拦截
-    # AI 服务: 大集合 + 细分, 覆盖 ChatGPT / Claude / Gemini / Copilot 等
-    - GEOSITE,category-ai-!cn,🤖 AI 服务
-    - GEOSITE,category-ai-chat-!cn,🤖 AI 服务
+    # 国内可直连前置: 游戏平台下载 / 国区游戏 / BT tracker / 系统更新 / NTP
+    - GEOSITE,category-game-platforms-download,DIRECT
+    - GEOSITE,category-games-cn,DIRECT
+    - GEOSITE,category-public-tracker,DIRECT
+    - GEOSITE,win-update,DIRECT
+    - GEOSITE,category-ntp,DIRECT
+    # AI 服务: 细分前置 + 大集合兜底 (覆盖 ChatGPT / Claude / Gemini / Copilot)
     - GEOSITE,openai,🤖 AI 服务
-    # 流媒体: 主流平台全集 (ACL4SSR ProxyMedia 思路)
+    - GEOSITE,google-gemini,🤖 AI 服务
+    - GEOSITE,anthropic,🤖 AI 服务
+    - GEOSITE,category-ai-chat-!cn,🤖 AI 服务
+    - GEOSITE,category-ai-!cn,🤖 AI 服务
+    # 流媒体: 主流平台全集
     - GEOSITE,youtube,🎬 国外媒体
     - GEOSITE,netflix,🎬 国外媒体
     - GEOSITE,disney,🎬 国外媒体
-    - GEOSITE,spotify,🎬 国外媒体
-    - GEOSITE,hulu,🎬 国外媒体
+    - GEOSITE,hbo,🎬 国外媒体
     - GEOSITE,primevideo,🎬 国外媒体
+    - GEOSITE,hulu,🎬 国外媒体
+    - GEOSITE,spotify,🎬 国外媒体
     - GEOSITE,bahamut,🎬 国外媒体
     - GEOSITE,twitch,🎬 国外媒体
     - GEOSITE,soundcloud,🎬 国外媒体
+    - GEOSITE,tiktok,🎬 国外媒体
+    - GEOSITE,dazn,🎬 国外媒体
+    - GEOSITE,abema,🎬 国外媒体
+    - GEOSITE,niconico,🎬 国外媒体
+    - GEOSITE,dmm,🎬 国外媒体
+    - GEOSITE,mytvsuper,🎬 国外媒体
     # 即时通讯: Telegram 及常用海外 IM
     - GEOSITE,telegram,📲 Telegram
     - GEOSITE,whatsapp,📲 Telegram
@@ -127,15 +165,31 @@ rules:
     - GEOSITE,signal,📲 Telegram
     - GEOSITE,line,📲 Telegram
     - GEOSITE,viber,📲 Telegram
-    # 游戏平台: 大集合 + 各厂商/平台
-    - GEOSITE,category-games,🎮 游戏平台
+    # 社交媒体: 海外主流社交平台
+    - GEOSITE,facebook,📱 社交媒体
+    - GEOSITE,twitter,📱 社交媒体
+    - GEOSITE,instagram,📱 社交媒体
+    - GEOSITE,category-social-media-!cn,📱 社交媒体
+    # 开发服务: 代码托管 / 开发者站点
+    - GEOSITE,github,💻 开发服务
+    - GEOSITE,gitlab,💻 开发服务
+    - GEOSITE,gitee,💻 开发服务
+    - GEOSITE,gitbook,💻 开发服务
+    - GEOSITE,category-dev,💻 开发服务
+    # 游戏平台: 各厂商 / 平台 (国区游戏已在前置直连)
     - GEOSITE,steam,🎮 游戏平台
     - GEOSITE,epicgames,🎮 游戏平台
     - GEOSITE,nintendo,🎮 游戏平台
-    - GEOSITE,sony,🎮 游戏平台
     - GEOSITE,playstation,🎮 游戏平台
     - GEOSITE,xbox,🎮 游戏平台
+    - GEOSITE,sony,🎮 游戏平台
     - GEOSITE,riot,🎮 游戏平台
+    - GEOSITE,category-games,🎮 游戏平台
+    # 金融 / 加密 / 电商
+    - GEOSITE,paypal,🛒 金融电商
+    - GEOSITE,category-cryptocurrency,🛒 金融电商
+    - GEOSITE,category-finance,🛒 金融电商
+    - GEOSITE,category-ecommerce,🛒 金融电商
     # 微软 / 苹果服务 (默认直连, 组里可切代理)
     - GEOSITE,microsoft,🪟 微软服务
     - GEOSITE,bing,🪟 微软服务
@@ -143,6 +197,10 @@ rules:
     - GEOSITE,azure,🪟 微软服务
     - GEOSITE,apple,🍎 苹果服务
     - GEOSITE,icloud,🍎 苹果服务
+    # Google (被 gfw 已覆盖一部分, 剩余走代理)
+    - GEOSITE,google,🚀 节点选择
+    # 国外娱乐大集合兜底 (细分平台已在前命中, 这里收编其余娱乐站)
+    - GEOSITE,category-entertainment,🎬 国外媒体
     # 国内域名 / 国内媒体直连
     - GEOSITE,cn,DIRECT
     - GEOSITE,category-media-cn,DIRECT
